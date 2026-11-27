@@ -38,24 +38,55 @@ jobs:
           fi
           SDK=${ANDROID_HOME:-/opt/android-sdk}
           JAVA=${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}
-          keytool -genkeypair \
-            -keystore /tmp/debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -dname "CN=Android Debug" \
-            -keyalg RSA \
-            -validity 10000
-          printf '[gd_resource type="EditorSettings" format=3]\n[resource]\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\nexport/android/debug_keystore = "/tmp/debug.keystore"\n' "$SDK" "$JAVA" > ~/.config/godot/editor_settings-4.3.tres
+          printf '[gd_resource type="EditorSettings" format=3]\n[resource]\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\n' "$SDK" "$JAVA" > ~/.config/godot/editor_settings-4.3.tres
+
+      - name: Restore permanent signing key
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Missing signing key}"
+          : "${KEYSTORE_PASSWORD:?Missing keystore password}"
+          : "${KEY_ALIAS:?Missing key alias}"
+          : "${KEY_PASSWORD:?Missing key password}"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > /tmp/zoneafterlight.jks
+          keytool -list -keystore /tmp/zoneafterlight.jks -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null
 
       - name: Import project
         run: |
           godot --headless --editor --import --path "$PROJECT_DIR"
 
       - name: Build APK
+        env:
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: /tmp/zoneafterlight.jks
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: ${{ secrets.ANDROID_KEY_ALIAS }}
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
         run: |
+          if [ "$KEY_PASSWORD" != "$GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD" ]; then
+            echo "Godot Android export requires matching key and keystore passwords."
+            exit 1
+          fi
           mkdir -p "$GITHUB_WORKSPACE/build"
-          godot --headless --path "$PROJECT_DIR" --export-debug Android "$GITHUB_WORKSPACE/build/ZoneAfterlight.apk"
+          godot --headless --path "$PROJECT_DIR" --export-release Android "$GITHUB_WORKSPACE/build/ZoneAfterlight.apk"
+
+      - name: Verify APK signature
+        shell: bash
+        run: |
+          SDK=${ANDROID_HOME:-/opt/android-sdk}
+          APKSIGNER=$(find "$SDK/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify --print-certs build/ZoneAfterlight.apk
+
+      - name: Remove signing key
+        if: always()
+        run: rm -f /tmp/zoneafterlight.jks
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
