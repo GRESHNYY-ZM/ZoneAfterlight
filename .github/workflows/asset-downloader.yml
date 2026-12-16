@@ -107,8 +107,8 @@ jobs:
                   page=html.unescape(fetch(source).decode())
                   if "CC0" not in page: raise ValueError("CC0 not confirmed")
                   from urllib.parse import urljoin, urlparse
-          links=re.findall(r"""href\s*=\s*["']([^"']+)["']""",page,re.I)
-          urls=[urljoin(source,u) for u in links if urlparse(urljoin(source,u)).path.lower().endswith(".zip") and urlparse(urljoin(source,u)).hostname in ("kenney.nl","www.kenney.nl")]
+              links=re.findall(r"""href\s*=\s*["']([^"']+)["']""",page,re.I)
+              urls=[urljoin(source,u) for u in links if urlparse(urljoin(source,u)).path.lower().endswith(".zip") and urlparse(urljoin(source,u)).hostname in ("kenney.nl","www.kenney.nl")]
                   if not urls: raise ValueError("No direct ZIP found")
                   pack("kenney",name,urls[0],source)
               except Exception as e:
