@@ -72,6 +72,55 @@ jobs:
           print(json.dumps({"files":len(manifest),"errors":errors},indent=2))
           if not manifest or errors: raise SystemExit(1)
           PY
+      - name: Download additional CC0 packs
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p asset-bundle
+          python3 - <<'PY'
+          import urllib.request, pathlib, json, hashlib, zipfile, io, re, html
+          root=pathlib.Path("asset-bundle")
+          report=[]
+          def fetch(url):
+              req=urllib.request.Request(url,headers={"User-Agent":"ZoneAfterlight-AssetDownloader/2.0"})
+              with urllib.request.urlopen(req,timeout=90) as r:
+                  data=r.read(200*1024*1024+1)
+              if len(data)>200*1024*1024: raise ValueError("Download exceeds limit")
+              return data
+          def pack(provider,name,url,source,expected=None):
+              try:
+                  data=fetch(url)
+                  digest=hashlib.sha256(data).hexdigest()
+                  if expected and digest!=expected: raise ValueError("SHA256 mismatch")
+                  z=zipfile.ZipFile(io.BytesIO(data))
+                  if sum(i.file_size for i in z.infolist())>500*1024*1024: raise ValueError("Archive too large")
+                  if z.testzip(): raise ValueError("Corrupt archive")
+                  dest=root/provider/name
+                  dest.mkdir(parents=True,exist_ok=True)
+                  (dest/"original.zip").write_bytes(data)
+                  report.append(dict(provider=provider,name=name,source=source,url=url,license="CC0",sha256=digest,files=len(z.namelist()),status="ok"))
+              except Exception as e:
+                  report.append(dict(provider=provider,name=name,source=source,status="error",error=str(e)))
+          for name in ["survival-kit","nature-kit","furniture-kit","food-kit","city-kit-industrial","city-kit-roads","mini-characters"]:
+              source="https://kenney.nl/assets/"+name
+              try:
+                  page=html.unescape(fetch(source).decode())
+                  if "CC0" not in page: raise ValueError("CC0 not confirmed")
+                  urls=re.findall(r'https://kenney\.nl/media/pages/assets/[^"\s<>]+\.zip',page)
+                  if not urls: raise ValueError("No direct ZIP found")
+                  pack("kenney",name,urls[0],source)
+              except Exception as e:
+                  report.append(dict(provider="kenney",name=name,status="error",error=str(e)))
+          for name in ["Ground054","Grass007","Concrete034","Metal032","Wood049","Rock026"]:
+              pack("ambientcg",name,"https://ambientcg.com/get?file="+name+"_1K-JPG.zip","https://ambientcg.com/view?id="+name)
+          for name,sha,source in [
+              ("Universal-Animation-Library-2-Standard.zip","4008ea208a604773a2b2177d965f0f5d3195498b5bf838c3f5785d68e95f2a68","https://quaternius.com/packs/universalanimationlibrary2.html"),
+              ("Universal-Base-Characters-Standard.zip","fdbf1804c90dfc1ea03e992bff7da2dfd1a79318e13270a660180f9308455f40","https://quaternius.com/packs/universalbasecharacters.html")]:
+              pack("quaternius",name[:-4],"https://github.com/WaviestSun/atelier-packs/releases/download/packs-2/"+name,source,sha)
+          (root/"additional-manifest.json").write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          if any(x["status"]!="ok" for x in report): raise SystemExit(1)
+          PY
       - name: Upload downloaded assets and report
         if: always()
         uses: actions/upload-artifact@v4
