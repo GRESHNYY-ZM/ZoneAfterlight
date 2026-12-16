@@ -1,0 +1,82 @@
+name: ZoneAfterlight Asset Downloader
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download CC0 assets from Poly Haven
+        shell: bash
+        run: |
+          mkdir -p asset-bundle
+          python3 - <<'PY'
+          import urllib.request, json, pathlib, hashlib
+          root = pathlib.Path("asset-bundle")
+          def fetch(url):
+              req = urllib.request.Request(url, headers={"User-Agent":"ZoneAfterlight-AssetDownloader/1.0"})
+              with urllib.request.urlopen(req, timeout=90) as r:
+                  return r.read()
+          manifest = []
+          errors = []
+          for kind, terms, limit in [
+              ("textures", ["ground", "concrete", "metal", "wood"], 4),
+              ("models", ["rock", "tree", "crate", "barrel"], 4)]:
+              try:
+                  catalog = json.loads(fetch("https://api.polyhaven.com/assets?t="+kind))
+              except Exception as e:
+                  errors.append(str(e))
+                  continue
+              chosen = []
+              for term in terms:
+                  matches = sorted(k for k,v in catalog.items() if term in (k+" "+str(v.get("tags",[]))).lower() and k not in chosen)
+                  if matches: chosen.append(matches[0])
+              for asset in chosen[:limit]:
+                  try:
+                      data = json.loads(fetch("https://api.polyhaven.com/files/"+asset))
+                      entries = []
+                      def walk(node, path=()):
+                          if not isinstance(node, dict): return
+                          if "url" in node:
+                              entries.append((path,node))
+                              return
+                          for k,v in node.items(): walk(v,path+(k,))
+                      walk(data)
+                      selected = [(p,n) for p,n in entries if "1k" in p and (("gltf" in p or "glb" in p) if kind=="models" else ("jpg" in p or "png" in p) and p[0].lower() in ("diff","nor_gl","rough","ao","metal"))]
+                      if not selected: raise ValueError("No supported 1K files")
+                      dest = root/kind/asset
+                      dest.mkdir(parents=True,exist_ok=True)
+                      for p,n in selected:
+                          files = [(n["url"],None,n)]
+                          for rel,dep in n.get("include",{}).items():
+                              files.append((dep["url"],rel,dep))
+                          for url,rel,meta in files:
+                              from urllib.parse import urlparse, unquote
+                              name = rel or unquote(urlparse(url).path.split("/")[-1])
+                              target = dest/name
+                              if not target.resolve().is_relative_to(dest.resolve()): raise ValueError("Unsafe path")
+                              if not target.exists():
+                                  b=fetch(url)
+                                  if not b or (meta.get("size") and len(b)!=meta["size"]): raise ValueError("Invalid size")
+                                  if meta.get("md5") and hashlib.md5(b).hexdigest()!=meta["md5"]: raise ValueError("MD5 mismatch")
+                                  target.parent.mkdir(parents=True,exist_ok=True)
+                                  target.write_bytes(b)
+                              manifest.append({"asset":asset,"file":str(target),"url":url,"license":"CC0","source":"https://polyhaven.com/a/"+asset,"sha256":hashlib.sha256(target.read_bytes()).hexdigest()})
+                  except Exception as e:
+                      errors.append(asset+": "+str(e))
+          (root/"manifest.json").write_text(json.dumps(manifest,indent=2))
+          (root/"errors.json").write_text(json.dumps(errors,indent=2))
+          (root/"LICENSE-SOURCES.txt").write_text("Poly Haven: CC0 - https://polyhaven.com/license\n")
+          print(json.dumps({"files":len(manifest),"errors":errors},indent=2))
+          if not manifest or errors: raise SystemExit(1)
+          PY
+      - name: Upload downloaded assets and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZoneAfterlight-Assets
+          path: asset-bundle/
+          retention-days: 7
+          if-no-files-found: error
